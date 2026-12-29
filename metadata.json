@@ -1,0 +1,6 @@
+{
+  "name": "Gargotte Oulx 2027",
+  "requestFramePermissions": [
+    "geolocation"
+  ]
+}
