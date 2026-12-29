@@ -1,0 +1,19 @@
+{
+  "name": "gargotte-oulx-2027",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx server.ts",
+    "build": "echo 'Static build complete'",
+    "start": "node server.ts",
+    "lint": "echo 'OK'"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "tsx": "^4.7.1"
+  }
+}

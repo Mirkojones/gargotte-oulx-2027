@@ -1,5 +1,6 @@
 {
   "name": "Gargotte Oulx 2027",
+  "description": "Ci imbuchiamo alla Gargotte · Oulx 2027",
   "requestFramePermissions": [
     "geolocation"
   ]
