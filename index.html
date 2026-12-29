@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ci imbuchiamo alla Gargotte · Oulx 2027</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{color-scheme:dark;--bg:#101010;--panel:#1b1b1b;--red:#e43b3b;--muted:#aaa}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#fff;font:16px system-ui,sans-serif}
+main{max-width:760px;margin:auto;padding:22px 16px 48px}header{text-align:center;padding:24px 0}
+h1{font-size:clamp(2rem,8vw,3.5rem);line-height:1.02;margin:8px 0;color:#fff}h1 span{color:var(--red)}
+p{color:var(--muted)}.panel{background:var(--panel);border:1px solid #333;border-radius:18px;padding:18px;margin:14px 0}
+input{width:100%;padding:15px;border-radius:10px;border:1px solid #555;background:#111;color:#fff;font-size:17px}
+button{border:0;border-radius:13px;padding:17px 18px;font-weight:900;font-size:17px;cursor:pointer;width:100%;margin-top:10px}
+.primary{background:var(--red);color:white}.secondary{background:#333;color:white}.bevi{background:#f0c84b;color:#171717}
+#map{height:310px;border-radius:12px;background:#222}.person{padding:9px 0;border-bottom:1px solid #333}.person:last-child{border:0}
+.big{font-size:2.5rem;font-weight:900;text-align:center}.status{color:#f0c84b;text-align:center;font-weight:700}.small{font-size:12px;color:#888}
+button:disabled{opacity:.5;cursor:wait}
+</style>
+</head>
+<body><main>
+<header><div class="small">OULX · 2027</div><h1>Ci imbuchiamo<br>alla <span>Gargotte</span></h1><p>Lascia la tua posizione. Poi vediamo chi si salva.</p></header>
+<section class="panel">
+<label for="name">Come ti chiami?</label><input id="name" maxlength="40" placeholder="Il tuo nome">
+<button id="here" class="primary">SONO QUI 📍</button><div id="msg" class="status" aria-live="polite"></div>
+</section>
+<section class="panel"><h2>Chi c'è</h2><div id="map"></div><div id="people"><p>In attesa dei partecipanti…</p></div></section>
+<section class="panel"><h2>Il momento della verità</h2><p>Avvia il round. Hai 2 minuti per passare il tuo badge NFC e salvarti.</p>
+<button id="start" class="bevi">AVVIA BEVI 🍻</button><div id="timer" class="big">02:00</div><div id="roundStatus" class="status"></div><div id="results"></div>
+</section>
+<p class="small">La posizione viene condivisa solo quando premi “SONO QUI”. Usa il badge NFC personale per registrarti e salvarti durante il round.</p>
+</main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+<script>
+(() => {
+ const ROOT='gargotte-oulx-2027/v1';
+ const $=id=>document.getElementById(id);
+ const params=new URLSearchParams(location.search);
+ const badgeId=(params.get('id')||'').trim();
+ const autoCheckin=params.get('checkin')==='1';
+ const people=new Map(), saves=new Set();
+ let currentRound=null, timerInterval=null, map=null, markers=new Map(), client=null, connected=false;
+ const clean=s=>String(s||'').replace(/[<>]/g,'').trim().slice(0,40);
+ const say=t=>$('msg').textContent=t;
+ const topic=t=>ROOT+'/'+t;
+ function setupMap(){
+   if(!window.L)return;
+   map=L.map('map').setView([45.027,6.832],13);
+   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'}).addTo(map);
+ }
+ function render(){
+   $('people').innerHTML=people.size?[...people.values()].sort((a,b)=>a.name.localeCompare(b.name)).map(p=>'<div class="person">📍 '+escapeHtml(p.name)+'</div>').join(''):'<p>In attesa dei partecipanti…</p>';
+   if(!map)return;
+   for(const [id,p] of people){
+     if(!Number.isFinite(p.lat)||!Number.isFinite(p.lng))continue;
+     if(markers.has(id))markers.get(id).setLatLng([p.lat,p.lng]);
+     else markers.set(id,L.marker([p.lat,p.lng]).addTo(map).bindPopup(escapeHtml(p.name)));
+   }
+ }
+ function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+ function publish(t,obj,retain=true){if(connected)client.publish(topic(t),JSON.stringify(obj),{qos:1,retain});}
+ function registerPerson(id,name,lat=null,lng=null){
+   const p={id,name,lat,lng,at:Date.now()};
+   people.set(id,p);render();publish('people/'+encodeURIComponent(id),p);
+ }
+ function saveForRound(id){
+   if(!currentRound||Date.now()>currentRound.endsAt)return;
+   saves.add(id);publish('saves/'+currentRound.id+'/'+encodeURIComponent(id),{id,round:currentRound.id,at:Date.now()});
+   $('roundStatus').textContent='Badge registrato: sei salvo!';
+ }
+ function showRound(r){
+   currentRound=r;saves.clear();$('results').innerHTML='';$('roundStatus').textContent='Round in corso: passa il badge NFC!';
+   if(autoCheckin&&badgeId)saveForRound(badgeId);
+   runTimer();
+   if(connected)client.subscribe(topic('saves/'+r.id+'/+'));
+ }
+ function runTimer(){
+   clearInterval(timerInterval);
+   const tick=()=>{
+     if(!currentRound)return;
+     const left=Math.max(0,currentRound.endsAt-Date.now());
+     $('timer').textContent=String(Math.floor(left/60000)).padStart(2,'0')+':'+String(Math.floor(left/1000)%60).padStart(2,'0');
+     if(left===0){clearInterval(timerInterval);showResults();}
+   };tick();timerInterval=setInterval(tick,250);
+ }
+ function showResults(){
+   if(!currentRound)return;
+   const safe=[...saves], missed=[...people.keys()].filter(id=>!saves.has(id));
+   $('roundStatus').textContent='TEMPO SCADUTO';
+   $('results').innerHTML='<h3>🛟 Si sono salvati ('+safe.length+')</h3>'+safe.map(id=>'<div class="person">'+escapeHtml(people.get(id)?.name||id)+'</div>').join('')+'<h3>🍻 Bevono ('+missed.length+')</h3>'+missed.map(id=>'<div class="person">'+escapeHtml(people.get(id)?.name||id)+'</div>').join('');
+ }
+ function connect(){
+   say('Connessione al server…');
+   client=mqtt.connect('wss://broker.emqx.io:8084/mqtt',{clientId:'gargotte_'+Math.random().toString(16).slice(2),connectTimeout:10000,clean:true,reconnectPeriod:3000});
+   client.on('connect',()=>{
+     connected=true;say('Connesso. Puoi registrarti.');
+     client.subscribe([topic('people/+'),topic('round/current')]);
+     if(autoCheckin&&badgeId){
+       const existing=people.get(badgeId);
+       registerPerson(badgeId,existing?.name||('Ospite '+badgeId.slice(0,6)));
+     }
+   });
+   client.on('reconnect',()=>say('Riconnessione…'));
+   client.on('error',()=>say('Connessione non disponibile. Riprova tra poco.'));
+   client.on('message',(t,b)=>{
+     let d;try{d=JSON.parse(b.toString())}catch{return}
+     if(t.startsWith(topic('people/'))&&d.id){people.set(d.id,d);render();}
+     else if(t===topic('round/current')&&d.id&&d.endsAt>Date.now()){showRound(d);}
+     else if(currentRound&&t.startsWith(topic('saves/'+currentRound.id+'/'))&&d.id){saves.add(d.id);}
+   });
+ }
+ $('here').addEventListener('click',()=>{
+   const name=clean($('name').value);if(!name){say('Scrivi prima il tuo nome.');$('name').focus();return;}
+   if(!navigator.geolocation){say('Geolocalizzazione non supportata.');return;}
+   say('Richiesta posizione…');
+   navigator.geolocation.getCurrentPosition(pos=>{
+     const id=badgeId||('web-'+name.toLowerCase().replace(/[^a-z0-9]+/g,'-'));
+     registerPerson(id,name,pos.coords.latitude,pos.coords.longitude);say('Posizione condivisa. Ci sei!');
+     if(map)map.setView([pos.coords.latitude,pos.coords.longitude],15);
+   },()=>say('Posizione non disponibile: autorizza la geolocalizzazione.'),{enableHighAccuracy:true,timeout:15000});
+ });
+ $('start').addEventListener('click',()=>{
+   if(!connected){say('Server non connesso: attendi la connessione.');return;}
+   const r={id:Date.now().toString(36),startedAt:Date.now(),endsAt:Date.now()+120000};
+   saves.clear();publish('round/current',r);showRound(r);
+ });
+ setupMap();connect();
+})();
+</script></body></html>
