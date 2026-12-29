@@ -110,15 +110,35 @@ button:disabled{opacity:.5;cursor:wait}
      else if(currentRound&&t.startsWith(topic('saves/'+currentRound.id+'/'))&&d.id){saves.add(d.id);}
    });
  }
- $('here').addEventListener('click',()=>{
-   const name=clean($('name').value);if(!name){say('Scrivi prima il tuo nome.');$('name').focus();return;}
-   if(!navigator.geolocation){say('Geolocalizzazione non supportata.');return;}
-   say('Richiesta posizione…');
+ $('here').addEventListener('click',async()=>{
+   const name=clean($('name').value);
+   if(!name){say('Scrivi prima il tuo nome.');$('name').focus();return;}
+   if(!window.isSecureContext){say('ERRORE: questa anteprima non è un contesto HTTPS sicuro. La geolocalizzazione è bloccata dal browser.');return;}
+   if(!navigator.geolocation){say('ERRORE: il browser o il contenitore di anteprima non espone la geolocalizzazione.');return;}
+   let permission='non verificabile';
+   try{
+     if(navigator.permissions?.query){
+       const result=await navigator.permissions.query({name:'geolocation'});
+       permission=result.state;
+       if(permission==='denied'){
+         say('PERMESSO NEGATO: il browser o Google AI Build ha bloccato la geolocalizzazione. Controlla i permessi del sito.');
+         return;
+       }
+     }
+   }catch(e){permission='API permessi non disponibile';}
+   say('Richiesta posizione… (permesso: '+permission+')');
    navigator.geolocation.getCurrentPosition(pos=>{
      const id=badgeId||('web-'+name.toLowerCase().replace(/[^a-z0-9]+/g,'-'));
      registerPerson(id,name,pos.coords.latitude,pos.coords.longitude);say('Posizione condivisa. Ci sei!');
      if(map)map.setView([pos.coords.latitude,pos.coords.longitude],15);
-   },()=>say('Posizione non disponibile: autorizza la geolocalizzazione.'),{enableHighAccuracy:true,timeout:15000});
+   },err=>{
+     const details={
+       1:'PERMESSO NEGATO: autorizzazione negata dal browser o dal contenitore Google AI Build.',
+       2:'POSIZIONE NON DISPONIBILE: il dispositivo non riesce a determinare la posizione.',
+       3:'TIMEOUT: il dispositivo non ha restituito la posizione entro 15 secondi.'
+     };
+     say('ERRORE GPS '+err.code+': '+(details[err.code]||err.message||'errore sconosciuto'));
+   },{enableHighAccuracy:true,timeout:20000,maximumAge:0});
  });
  $('start').addEventListener('click',()=>{
    if(!connected){say('Server non connesso: attendi la connessione.');return;}
